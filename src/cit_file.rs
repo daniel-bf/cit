@@ -1,6 +1,4 @@
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use chrono::Utc;
-use sha2::{Digest, Sha256};
+use crate::util::{hash_bytes, now_iso, BASE64, Engine};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,9 +57,7 @@ impl CitFile {
     }
 
     fn build_cit_file_path(filepath: &Path) -> PathBuf {
-        let mut hasher = Sha256::new();
-        hasher.update(filepath.to_string_lossy().as_bytes());
-        let path_hash = format!("{:x}", hasher.finalize());
+        let path_hash = hash_bytes(filepath.to_string_lossy().as_bytes());
 
         let mut cit_dir = match dirs::home_dir() {
             Some(d) => d,
@@ -114,22 +110,12 @@ impl CitFile {
         }
     }
 
-    fn hash_bytes(bytes: &[u8]) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(bytes);
-        format!("{:x}", hasher.finalize())
-    }
-
-    fn now_iso() -> String {
-        Utc::now().to_rfc3339()
-    }
-
     fn has_uncommitted_changes(&self) -> bool {
         if let Some(content) = &self.content {
             if let Some(current_ver) = &content.current_version {
                 if let Some(version) = content.versions.get(current_ver) {
                     let current_bytes = fs::read(&self.filepath).unwrap_or_default();
-                    return Self::hash_bytes(&current_bytes) != version.hash;
+                    return hash_bytes(&current_bytes) != version.hash;
                 }
             }
         }
@@ -178,7 +164,7 @@ impl CitFile {
         }
 
         let bytes = self.read_file_bytes();
-        let hash = Self::hash_bytes(&bytes);
+        let hash = hash_bytes(&bytes);
         let encoded = BASE64.encode(&bytes);
 
         if let Some(ref mut cit_content) = self.content {
@@ -187,7 +173,7 @@ impl CitFile {
                 Version {
                     hash,
                     content: encoded,
-                    timestamp: Some(Self::now_iso()),
+                    timestamp: Some(now_iso()),
                 },
             );
             cit_content.current_version = Some(version_name.to_string());
@@ -252,14 +238,14 @@ impl CitFile {
         };
 
         let bytes = self.read_file_bytes();
-        let hash = Self::hash_bytes(&bytes);
+        let hash = hash_bytes(&bytes);
         let encoded = BASE64.encode(&bytes);
 
         if let Some(content) = &mut self.content {
             if let Some(version) = content.versions.get_mut(&current_version) {
                 version.content = encoded;
                 version.hash = hash;
-                version.timestamp = Some(Self::now_iso());
+                version.timestamp = Some(now_iso());
                 self.save_cit_file();
                 println!("Committed changes to version '{}'", current_version);
             }

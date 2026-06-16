@@ -1,10 +1,15 @@
 use clap::Parser;
+mod cit_env;
 mod cit_file;
+mod util;
+use cit_env::CitEnv;
 use cit_file::CitFile;
+
+// ---- File-mode CLI ---------------------------------------------------------
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Single file version control tool")]
-struct Args {
+struct FileArgs {
     /// File to operate on
     filename: String,
 
@@ -49,9 +54,75 @@ struct Args {
     clear: bool,
 }
 
-fn main() {
-    let args = Args::parse();
+// ---- Env-mode CLI ----------------------------------------------------------
 
+#[derive(Parser, Debug)]
+#[command(about = "Config environment management")]
+struct EnvArgs {
+    #[command(subcommand)]
+    command: EnvCommand,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum EnvCommand {
+    /// Initialize a cit environment in the current directory
+    Init,
+    /// Start tracking a config file
+    Track {
+        /// Relative path to the file
+        file: String,
+    },
+    /// Save the current state of all tracked files as a named environment
+    Snapshot {
+        /// Name for this environment snapshot
+        name: String,
+    },
+    /// Restore all tracked files to a saved environment
+    Switch {
+        /// Environment name to switch to
+        name: String,
+        /// Discard unsaved changes and force the switch
+        #[arg(long)]
+        force: bool,
+    },
+    /// List all saved environments
+    List {
+        /// Output as JSON (for tooling)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show current environment and which files have unsaved changes
+    Status {
+        /// Output as JSON (for tooling)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a saved environment
+    Delete {
+        /// Environment name to delete
+        name: String,
+    },
+}
+
+// ---- Entry point -----------------------------------------------------------
+
+fn main() {
+    let raw: Vec<String> = std::env::args().collect();
+
+    if raw.get(1).map(|s| s.as_str()) == Some("env") {
+        // Rebuild args with the program name and env subcommand args
+        let env_argv: Vec<String> = std::iter::once(raw[0].clone())
+            .chain(raw[2..].iter().cloned())
+            .collect();
+        let env_args = EnvArgs::parse_from(env_argv);
+        run_env(env_args);
+    } else {
+        let file_args = FileArgs::parse();
+        run_file(file_args);
+    }
+}
+
+fn run_file(args: FileArgs) {
     let mut cit_file = CitFile::new(&args.filename);
 
     if args.init {
@@ -73,5 +144,23 @@ fn main() {
     } else {
         eprintln!("No command given. Use --help for usage.");
         std::process::exit(1);
+    }
+}
+
+fn run_env(args: EnvArgs) {
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string());
+
+    let mut env = CitEnv::new(&cwd);
+
+    match args.command {
+        EnvCommand::Init => env.init(),
+        EnvCommand::Track { file } => env.track(&file),
+        EnvCommand::Snapshot { name } => env.snapshot(&name),
+        EnvCommand::Switch { name, force } => env.switch(&name, force),
+        EnvCommand::List { json } => env.list(json),
+        EnvCommand::Status { json } => env.status(json),
+        EnvCommand::Delete { name } => env.delete(&name),
     }
 }
