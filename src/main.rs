@@ -73,9 +73,12 @@ enum EnvCommand {
         file: String,
     },
     /// Save the current state of all tracked files as a named environment
+    #[command(alias = "save")]
     Snapshot {
         /// Name for this environment snapshot
         name: String,
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Restore all tracked files to a saved environment
     Switch {
@@ -102,12 +105,39 @@ enum EnvCommand {
         /// Environment name to delete
         name: String,
     },
+    /// Remove a file from environment tracking
+    Untrack {
+        /// Relative path of the file to untrack
+        file: String,
+    },
+    /// Rename a saved environment
+    Rename {
+        /// Current environment name
+        old: String,
+        /// New environment name
+        new: String,
+    },
+    /// Print the current environment name (for shell prompt integration)
+    Current,
+    /// Show what would change if you switched to a saved environment
+    Diff {
+        /// Environment name to diff against
+        name: String,
+    },
 }
 
 // ---- Entry point -----------------------------------------------------------
 
 fn main() {
     let raw: Vec<String> = std::env::args().collect();
+
+    if raw.len() == 1 {
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".to_string());
+        CitEnv::new(&cwd).summary();
+        return;
+    }
 
     if raw.get(1).map(|s| s.as_str()) == Some("env") {
         // Rebuild args with the program name and env subcommand args
@@ -157,10 +187,14 @@ fn run_env(args: EnvArgs) {
     match args.command {
         EnvCommand::Init => env.init(),
         EnvCommand::Track { file } => env.track(&file),
-        EnvCommand::Snapshot { name } => env.snapshot(&name),
+        EnvCommand::Snapshot { name, overwrite } => env.snapshot(&name, overwrite),
         EnvCommand::Switch { name, force } => env.switch(&name, force),
         EnvCommand::List { json } => env.list(json),
         EnvCommand::Status { json } => env.status(json),
         EnvCommand::Delete { name } => env.delete(&name),
+        EnvCommand::Untrack { file } => env.untrack(&file),
+        EnvCommand::Rename { old, new } => env.rename(&old, &new),
+        EnvCommand::Current => env.current(),
+        EnvCommand::Diff { name } => env.diff(&name),
     }
 }

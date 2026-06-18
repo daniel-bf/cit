@@ -1,5 +1,7 @@
 use crate::util::{hash_bytes, now_iso, BASE64, Engine};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -150,8 +152,16 @@ impl CitEnv {
         println!("Tracking '{}'", file);
     }
 
-    pub fn snapshot(&mut self, name: &str) {
+    pub fn snapshot(&mut self, name: &str, overwrite: bool) {
         self.guard_initialized();
+
+        if !overwrite && self.snapshot_path(name).exists() {
+            eprintln!(
+                "error: environment '{}' already exists. Use --overwrite to replace it.",
+                name
+            );
+            std::process::exit(1);
+        }
 
         let tracked: Vec<String> = self
             .config
@@ -303,7 +313,8 @@ impl CitEnv {
             println!("Environments:");
             for (name, snap) in &entries {
                 let marker = if name == current { " (current)" } else { "" };
-                let ts = snap.as_ref().map(|s| s.created_at.as_str()).unwrap_or("unknown");
+                let ts_raw = snap.as_ref().map(|s| s.created_at.as_str()).unwrap_or("unknown");
+                let ts = if ts_raw == "unknown" { ts_raw.to_string() } else { relative_time(ts_raw) };
                 let count = snap.as_ref().map(|s| s.files.len()).unwrap_or(0);
                 println!("  {}  [{}]  {} file(s){}", name, ts, count, marker);
             }
@@ -371,6 +382,187 @@ impl CitEnv {
         println!("Deleted environment '{}'", name);
     }
 
+    pub fn untrack(&mut self, file: &str) {
+        self.guard_initialized();
+
+        let was_tracked = if let Some(config) = &mut self.config {
+            let before = config.tracked_files.len();
+            config.tracked_files.retain(|f| f != file);
+            config.tracked_files.len() < before
+        } else {
+            false
+        };
+
+        if !was_tracked {
+            eprintln!("error: '{}' is not currently tracked.", file);
+            std::process::exit(1);
+        }
+
+        self.save_config();
+        println!("Untracked '{}'", file);
+        println!("  Note: existing snapshots still contain this file's content.");
+    }
+
+    pub fn rename(&mut self, old: &str, new_name: &str) {
+        self.guard_initialized();
+
+        let old_path = self.snapshot_path(old);
+        let new_path = self.snapshot_path(new_name);
+
+        if !old_path.exists() {
+            eprintln!("error: environment '{}' does not exist.", old);
+            std::process::exit(1);
+        }
+        if new_path.exists() {
+            eprintln!("error: environment '{}' already exists.", new_name);
+            std::process::exit(1);
+        }
+
+        if let Err(e) = fs::rename(&old_path, &new_path) {
+            eprintln!("error: failed to rename environment: {}", e);
+            std::process::exit(1);
+        }
+
+        // Update the name field inside the snapshot file
+        if let Some(mut snap) = self.load_snapshot(new_name) {
+            snap.name = new_name.to_string();
+            self.save_snapshot(&snap);
+        }
+
+        // Update current_environment if it pointed to the old name
+        if self
+            .config
+            .as_ref()
+            .and_then(|c| c.current_environment.as_deref())
+            == Some(old)
+        {
+            if let Some(config) = &mut self.config {
+                config.current_environment = Some(new_name.to_string());
+            }
+            self.save_config();
+        }
+
+        println!("Renamed environment '{}' → '{}'", old, new_name);
+    }
+
+    pub fn current(&self) {
+        self.guard_initialized();
+
+        let env_name = self
+            .config
+            .as_ref()
+            .and_then(|c| c.current_environment.as_deref())
+            .unwrap_or("");
+        println!("{}", env_name);
+    }
+
+    pub fn diff(&self, name: &str) {
+        self.guard_initialized();
+
+        let snapshot = match self.load_snapshot(name) {
+            Some(s) => s,
+            None => {
+                eprintln!("error: environment '{}' does not exist.", name);
+                std::process::exit(1);
+            }
+        };
+
+        let tracked: Vec<String> = self
+            .config
+            .as_ref()
+            .map(|c| c.tracked_files.clone())
+            .unwrap_or_default();
+
+        let mut any_diff = false;
+
+        for rel in &tracked {
+            let abs = self.project_root.join(rel);
+            let current_bytes = match fs::read(&abs) {
+                Ok(b) => b,
+                Err(_) => {
+                    println!("  {} (cannot read current file)", rel);
+                    continue;
+                }
+            };
+
+            let snap_entry = match snapshot.files.get(rel) {
+                Some(e) => e,
+                None => {
+                    println!("  {} (not in this snapshot)", rel);
+                    continue;
+                }
+            };
+
+            let snap_bytes = match BASE64.decode(&snap_entry.content) {
+                Ok(b) => b,
+                Err(_) => {
+                    println!("  {} (cannot decode snapshot content)", rel);
+                    continue;
+                }
+            };
+
+            if current_bytes == snap_bytes {
+                println!("  {} (unchanged)", rel);
+                continue;
+            }
+
+            any_diff = true;
+            println!("{}:", rel);
+
+            let current_str = String::from_utf8_lossy(&current_bytes);
+            let snap_str = String::from_utf8_lossy(&snap_bytes);
+
+            // current = old (what we have now), snapshot = new (what we'd switch to)
+            let diff = TextDiff::from_lines(current_str.as_ref(), snap_str.as_ref());
+            for change in diff.iter_all_changes() {
+                match change.tag() {
+                    ChangeTag::Delete => print!("  - {}", change),
+                    ChangeTag::Insert => print!("  + {}", change),
+                    ChangeTag::Equal => {}
+                }
+            }
+        }
+
+        if !any_diff {
+            println!("No differences — '{}' matches current state", name);
+        }
+    }
+
+    pub fn summary(&self) {
+        if self.config.is_none() {
+            println!("cit — no environment initialized in this directory");
+            println!("  Run: cit env init");
+            return;
+        }
+
+        let current_name = self
+            .config
+            .as_ref()
+            .and_then(|c| c.current_environment.as_deref())
+            .unwrap_or("none");
+
+        let tracked_count = self
+            .config
+            .as_ref()
+            .map(|c| c.tracked_files.len())
+            .unwrap_or(0);
+
+        let dirty_count = self.dirty_files().len();
+
+        println!(
+            "cit — environment: {} ({} file(s) tracked, {} dirty)",
+            current_name, tracked_count, dirty_count
+        );
+
+        let envs = self.list_snapshots();
+        if !envs.is_empty() {
+            let names: Vec<&str> = envs.iter().map(|(n, _)| n.as_str()).collect();
+            println!("  Saved environments: {}", names.join(", "));
+        }
+
+        println!("  Run: cit env switch <name>  |  cit env save <name>  |  cit --help");
+    }
+
     // ---- Internal helpers --------------------------------------------------
 
     fn list_snapshots(&self) -> Vec<(String, Option<EnvSnapshot>)> {
@@ -429,4 +621,17 @@ impl CitEnv {
         }
         dirty
     }
+}
+
+fn relative_time(iso: &str) -> String {
+    if let Ok(dt) = iso.parse::<DateTime<Utc>>() {
+        let secs = (Utc::now() - dt).num_seconds().max(0);
+        if secs < 60 { return "just now".to_string(); }
+        let mins = secs / 60;
+        if mins < 60 { return format!("{}min ago", mins); }
+        let hrs = mins / 60;
+        if hrs < 24 { return format!("{}hr ago", hrs); }
+        return format!("{}d ago", hrs / 24);
+    }
+    iso.to_string()
 }
