@@ -65,19 +65,31 @@ cit config.json --clear
 Manage a set of config files together as named environments. All files are snapshotted and restored atomically.
 
 ```sh
+# Show status summary for the current directory
+cit
+
 # Initialize a cit environment in the current project directory
 cit env init
 
 # Start tracking config files (relative paths)
 cit env track config/database.yaml
 cit env track config/redis.yaml
-cit env track config/app.yaml
+
+# Stop tracking a file (existing snapshots are not affected)
+cit env untrack config/redis.yaml
 
 # Save the current state of all tracked files as "dev"
-cit env snapshot dev
+cit env save dev          # "save" is an alias for "snapshot"
+cit env snapshot dev      # equivalent
 
-# Change configs for staging, then snapshot
-cit env snapshot staging
+# Re-save an existing environment (--overwrite required to prevent accidents)
+cit env save dev --overwrite
+
+# Change configs for staging, then save
+cit env save staging
+
+# Preview what would change before switching
+cit env diff dev
 
 # Switch all tracked files to the "dev" state in one command
 cit env switch dev
@@ -88,15 +100,35 @@ cit env switch staging --force
 # Show current environment and which files have changed since the last snapshot
 cit env status
 
+# Print just the current environment name (useful in shell prompts)
+cit env current
+
 # List all saved environments
 cit env list
+
+# Rename an environment
+cit env rename staging production
+
+# Delete a saved environment
+cit env delete staging
 
 # Output as JSON (used by the VS Code extension)
 cit env list --json
 cit env status --json
+```
 
-# Delete a saved environment
-cit env delete staging
+### Shell prompt integration
+
+Add the current environment to your shell prompt:
+
+```sh
+# bash / zsh
+PS1='[$(cit env current 2>/dev/null)] \$ '
+
+# fish
+function fish_prompt
+    echo "[$(cit env current 2>/dev/null)] > "
+end
 ```
 
 Environment data is stored in `.cit/` inside your project directory:
