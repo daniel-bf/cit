@@ -240,3 +240,74 @@ fn test_env_status_json_output() {
     assert_eq!(dirty.len(), 1);
     assert_eq!(dirty[0].as_str().unwrap(), "f.yaml");
 }
+
+#[test]
+fn test_env_untrack() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.yaml"), "x").unwrap();
+    fs::write(dir.path().join("b.yaml"), "y").unwrap();
+    run_in(dir.path(), &["env", "init"]);
+    run_in(dir.path(), &["env", "track", "a.yaml"]);
+    run_in(dir.path(), &["env", "track", "b.yaml"]);
+    let (ok, out, _) = run_in(dir.path(), &["env", "untrack", "a.yaml"]);
+    assert!(ok, "untrack failed");
+    assert!(out.contains("Untracked"), "expected untracked message");
+    let config: serde_yaml::Value =
+        serde_yaml::from_str(&fs::read_to_string(dir.path().join(".cit/project.yaml")).unwrap()).unwrap();
+    let tracked = config["tracked_files"].as_sequence().unwrap();
+    assert_eq!(tracked.len(), 1);
+    assert_eq!(tracked[0].as_str().unwrap(), "b.yaml");
+}
+
+#[test]
+fn test_env_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("f.yaml"), "data").unwrap();
+    run_in(dir.path(), &["env", "init"]);
+    run_in(dir.path(), &["env", "track", "f.yaml"]);
+    run_in(dir.path(), &["env", "snapshot", "oldname"]);
+    let (ok, out, _) = run_in(dir.path(), &["env", "rename", "oldname", "newname"]);
+    assert!(ok, "rename failed");
+    assert!(out.contains("newname"), "expected new name in output");
+    assert!(!dir.path().join(".cit/snapshots/oldname.yaml").exists());
+    assert!(dir.path().join(".cit/snapshots/newname.yaml").exists());
+}
+
+#[test]
+fn test_env_snapshot_overwrite_protection() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("f.yaml"), "v1").unwrap();
+    run_in(dir.path(), &["env", "init"]);
+    run_in(dir.path(), &["env", "track", "f.yaml"]);
+    run_in(dir.path(), &["env", "snapshot", "myenv"]);
+    // Second snapshot without --overwrite should fail
+    let (ok, _, err) = run_in(dir.path(), &["env", "snapshot", "myenv"]);
+    assert!(!ok, "should fail without --overwrite");
+    assert!(err.contains("already exists"), "expected already exists error");
+    // With --overwrite should succeed
+    let (ok, _, _) = run_in(dir.path(), &["env", "snapshot", "myenv", "--overwrite"]);
+    assert!(ok, "should succeed with --overwrite");
+}
+
+#[test]
+fn test_env_current() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("f.yaml"), "x").unwrap();
+    run_in(dir.path(), &["env", "init"]);
+    run_in(dir.path(), &["env", "track", "f.yaml"]);
+    run_in(dir.path(), &["env", "snapshot", "myenv"]);
+    let (ok, out, _) = run_in(dir.path(), &["env", "current"]);
+    assert!(ok, "current failed");
+    assert_eq!(out.trim(), "myenv");
+}
+
+#[test]
+fn test_env_save_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("f.yaml"), "x").unwrap();
+    run_in(dir.path(), &["env", "init"]);
+    run_in(dir.path(), &["env", "track", "f.yaml"]);
+    let (ok, _, _) = run_in(dir.path(), &["env", "save", "myenv"]);
+    assert!(ok, "save alias failed");
+    assert!(dir.path().join(".cit/snapshots/myenv.yaml").exists());
+}
